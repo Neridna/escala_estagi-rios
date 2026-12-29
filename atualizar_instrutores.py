@@ -101,5 +101,11 @@ def processar_e_enviar_sheets(df_bruto):
     print(f"Aba 'Instrutores' atualizada com sucesso! ({len(linhas)} dias processados)")
 
 if __name__ == "__main__":
+    for nome_var in ("SITE_URL_LOGIN", "SITE_URL_ESCALA", "SITE_USUARIO", "SITE_SENHA"):
+    valor = os.environ.get(nome_var, "").strip()
+    if not valor:
+        raise ValueError(f"ERRO: a variável {nome_var} chegou VAZIA do GitHub Actions!")
+    if nome_var.startswith("SITE_URL_") and not valor.startswith(("http://", "https://")):
+        raise ValueError(f"ERRO: {nome_var} precisa começar com https:// ou http://")
     df_site = extrair_tabela_do_site()
     processar_e_enviar_sheets(df_site)
