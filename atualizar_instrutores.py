@@ -18,7 +18,7 @@ CODIGOS_T = {"T"}
 # Filtros da página de consulta de escalas
 # Deixe MES_ALVO = "" para automático (a partir do dia 20 busca o próximo mês; antes disso, o mês atual).
 # Para testar um mês específico (ex.: dezembro de 2026), use "2026-12".
-MES_ALVO = ""
+MES_ALVO = "2026-12"
 ESCALA_DESEJADA = ""          # Ex.: "12 DEZEMBRO 2026" ou "" para a primeira escala válida do mês
 FASE_DESEJADA = "Definitiva"
 FUNCAO_DESEJADA = "INSTRUTOR"
