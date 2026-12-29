@@ -10,7 +10,14 @@ SITE_URL_LOGIN = os.environ["SITE_URL_LOGIN"]
 SITE_URL_ESCALA = os.environ["SITE_URL_ESCALA"]
 SITE_USUARIO = os.environ["SITE_USUARIO"]
 SITE_SENHA = os.environ["SITE_SENHA"]
-GCP_CREDS = json.loads(os.environ["GCP_CREDENTIALS"])
+raw_creds = os.environ.get("GCP_CREDENTIALS", "").strip()
+if not raw_creds:
+    raise ValueError(
+        "A variável GCP_CREDENTIALS está VAZIA no GitHub Actions! "
+        "Verifique o nome em Settings > Secrets and variables > Actions > Repository secrets "
+        "e se a linha no atualizar.yml está: GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}"
+    )
+GCP_CREDS = json.loads(raw_creds)
 PLANILHA_URL = "https://docs.google.com/spreadsheets/d/1ea2-jrtT8wdlhynjolIV4XJvdcY9XuPVofKB5-UxTh0/edit"
 
 # 2. Siglas que contam como instrutor disponível em cada turno
