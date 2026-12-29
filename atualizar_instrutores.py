@@ -13,7 +13,7 @@ PLANILHA_URL = "https://docs.google.com/spreadsheets/d/1ea2-jrtT8wdlhynjolIV4XJv
 # Siglas que contam como instrutor disponível em cada turno
 # (Ajuste se MR, M1 ou outra sigla não deve contar como turno de instrução)
 CODIGOS_M = {"M", "M1", "MR"}
-CODIGOS_T = {"T"}
+CODIGOS_T = {"T", "R", "R1"}
 
 # Filtros da página de consulta de escalas
 # Deixe MES_ALVO = "" para automático (a partir do dia 20 busca o próximo mês; antes disso, o mês atual).
