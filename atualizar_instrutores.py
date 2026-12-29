@@ -2,6 +2,8 @@ import io
 import json
 import os
 import re
+import time
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 import gspread
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
@@ -12,6 +14,37 @@ PLANILHA_URL = "https://docs.google.com/spreadsheets/d/1ea2-jrtT8wdlhynjolIV4XJv
 # (Ajuste se MR, M1 ou outra sigla não deve contar como turno de instrução)
 CODIGOS_M = {"M", "M1", "MR"}
 CODIGOS_T = {"T"}
+
+# Filtros da página de consulta de escalas
+# Deixe MES_ALVO = "" para automático (a partir do dia 20 busca o próximo mês; antes disso, o mês atual).
+# Para testar um mês específico (ex.: dezembro de 2026), use "2026-12".
+MES_ALVO = ""
+ESCALA_DESEJADA = ""          # Ex.: "12 DEZEMBRO 2026" ou "" para a primeira escala válida do mês
+FASE_DESEJADA = "Definitiva"
+FUNCAO_DESEJADA = "INSTRUTOR"
+
+MESES_PT = {
+    1: "JANEIRO", 2: "FEVEREIRO", 3: "MARÇO", 4: "ABRIL",
+    5: "MAIO", 6: "JUNHO", 7: "JULHO", 8: "AGOSTO",
+    9: "SETEMBRO", 10: "OUTUBRO", 11: "NOVEMBRO", 12: "DEZEMBRO",
+}
+
+
+def calcular_mes_alvo():
+    if MES_ALVO.strip():
+        valor = MES_ALVO.strip()
+        if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", valor):
+            raise ValueError(f"MES_ALVO inválido: '{valor}'. Use o formato AAAA-MM (ex.: 2026-12).")
+        return valor
+
+    agora_br = datetime.now(timezone(timedelta(hours=-3)))
+    ano, mes = agora_br.year, agora_br.month
+    if agora_br.day >= 20:
+        mes += 1
+        if mes == 13:
+            mes = 1
+            ano += 1
+    return f"{ano:04d}-{mes:02d}"
 
 
 def carregar_configuracoes():
@@ -49,25 +82,101 @@ def carregar_configuracoes():
     )
 
 
-def imprimir_diagnostico_pagina(page, etapa, url_login, url_escala):
-    url_atual = page.url.rstrip("/")
-    login_visivel = page.locator("#password").count() > 0 and page.locator("#password").first.is_visible()
+def aguardar_rede(page, espera_ms=1500):
+    page.wait_for_timeout(espera_ms)
+    try:
+        page.wait_for_load_state("networkidle", timeout=10000)
+    except PlaywrightTimeoutError:
+        pass
+
+
+def listar_opcoes_select(select_locator):
+    return select_locator.evaluate(
+        """el => Array.from(el.options).map(o => ({
+            value: o.value,
+            text: (o.textContent || '').trim(),
+            disabled: o.disabled
+        }))"""
+    )
+
+
+def imprimir_diagnostico_filtros(page, etapa):
+    inputs = page.locator("input").evaluate_all(
+        "els => els.map(e => ({type: e.type, id: e.id, name: e.name, placeholder: e.placeholder, value: e.value}))"
+    )
+    selects = page.locator("select")
+    qtd_selects = selects.count()
     qtd_tables = page.locator("table").count()
-    qtd_iframes = page.locator("iframe").count()
-    qtd_selects = page.locator("select").count()
     botoes = page.locator("button, input[type='submit']").evaluate_all(
         "els => els.map(e => (e.innerText || e.value || '').trim()).filter(Boolean)"
     )
     print(f"--- DIAGNÓSTICO ({etapa}) ---")
-    print(f"Título da página: {page.title()}")
-    print(f"Ainda está na URL de login? {url_atual == url_login.rstrip('/')}")
-    print(f"Está na URL da escala? {url_atual == url_escala.rstrip('/')}")
-    print(f"Campo de senha (#password) visível? {login_visivel}")
-    print(f"Quantidade de <table>: {qtd_tables} | <iframe>: {qtd_iframes} | <select>: {qtd_selects}")
-    print(f"Botões visíveis: {botoes[:15]}")
+    print(f"Inputs: {inputs}")
+    print(f"Selects: {qtd_selects} | Tables: {qtd_tables} | Botões: {botoes[:15]}")
+    for i in range(qtd_selects):
+        opcoes = listar_opcoes_select(selects.nth(i))
+        print(f"  Select #{i} opções: {[o['text'] for o in opcoes[:12]]}")
+
+
+def esperar_e_escolher_opcao(
+    page, select_locator, termo_preferido="", textos_alternativos=(),
+    nome_campo="filtro", timeout_s=12
+):
+    limite = time.time() + timeout_s
+    opcoes = []
+    validas = []
+
+    while time.time() < limite:
+        opcoes = listar_opcoes_select(select_locator)
+        validas = [
+            o for o in opcoes
+            if not o["disabled"]
+            and o["value"].strip() != ""
+            and "selecione" not in o["text"].lower()
+        ]
+        if validas:
+            break
+        page.wait_for_timeout(500)
+
+    print(f"Opções em '{nome_campo}': {[o['text'] for o in opcoes[:15]]}")
+    if not validas:
+        raise RuntimeError(
+            f"Nenhuma opção válida apareceu em '{nome_campo}' após {timeout_s}s. "
+            f"Opções encontradas: {[o['text'] for o in opcoes]}"
+        )
+
+    alvo = None
+    if termo_preferido:
+        t_up = termo_preferido.strip().upper()
+        alvo = next((o for o in validas if o["text"].strip().upper() == t_up), None)
+        if not alvo:
+            alvo = next((o for o in validas if t_up in o["text"].strip().upper()), None)
+        if not alvo:
+            raise RuntimeError(
+                f"Opção '{termo_preferido}' não encontrada em '{nome_campo}'. "
+                f"Disponíveis: {[o['text'] for o in validas]}"
+            )
+
+    if not alvo and textos_alternativos:
+        for alt in textos_alternativos:
+            a_up = alt.strip().upper()
+            alvo = next((o for o in validas if a_up in o["text"].strip().upper()), None)
+            if alvo:
+                break
+
+    if not alvo:
+        alvo = validas[0]
+
+    print(f"[OK] Selecionando '{alvo['text']}' em '{nome_campo}'")
+    select_locator.select_option(value=alvo["value"])
 
 
 def extrair_tabela_do_site(url_login, url_escala, usuario, senha):
+    mes_alvo = calcular_mes_alvo()
+    ano_num, mes_num = map(int, mes_alvo.split("-"))
+    nome_mes_pt = MESES_PT[mes_num]
+    print(f"Mês/ano alvo para consulta: {mes_alvo} ({nome_mes_pt}/{ano_num})")
+
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1600, "height": 900})
@@ -78,7 +187,6 @@ def extrair_tabela_do_site(url_login, url_escala, usuario, senha):
         page.fill("#saram", usuario)
         page.fill("#password", senha)
 
-        # Clica no botão de entrar se encontrar; senão pressiona Enter
         botao_login = page.locator(
             "button[type='submit'], button:has-text('Entrar'), button:has-text('Login'), "
             "button:has-text('Acessar'), input[type='submit']"
@@ -88,72 +196,113 @@ def extrair_tabela_do_site(url_login, url_escala, usuario, senha):
         else:
             page.press("#password", "Enter")
 
-        page.wait_for_timeout(3000)
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except PlaywrightTimeoutError:
-            pass
+        aguardar_rede(page, espera_ms=3000)
 
-        imprimir_diagnostico_pagina(page, "APÓS LOGIN", url_login, url_escala)
-
-        # Passo B: Navegar até a página da escala (se já não redirecionou para lá)
+        # Passo B: Ir para a página da escala
         if page.url.rstrip("/") != url_escala.rstrip("/"):
             page.goto(url_escala, wait_until="domcontentloaded")
-            page.wait_for_timeout(2000)
-            try:
-                page.wait_for_load_state("networkidle", timeout=10000)
-            except PlaywrightTimeoutError:
-                pass
+            aguardar_rede(page, espera_ms=2000)
 
-        imprimir_diagnostico_pagina(page, "NA PÁGINA DA ESCALA (ANTES DE BUSCAR)", url_login, url_escala)
-
-        # Se voltou para a tela de login, interrompe com mensagem clara
         if page.locator("#password").count() > 0 and page.locator("#password").first.is_visible():
             browser.close()
+            raise RuntimeError("O login não foi concluído (a página voltou para a tela de senha).")
+
+        # Passo C: Preencher "Selecione mês e ano" para exibir os próximos filtros
+        try:
+            campo_mes = page.locator("input[type='month']")
+            campo_mes.wait_for(state="visible", timeout=15000)
+        except PlaywrightTimeoutError:
+            imprimir_diagnostico_filtros(page, "SEM input[type='month']")
+            browser.close()
+            raise RuntimeError("Campo de mês/ano (input[type='month']) não foi encontrado na página.")
+
+        campo_mes.fill(mes_alvo)
+        campo_mes.press("Tab")
+        print(f"[OK] Campo mês/ano preenchido com: {mes_alvo}")
+        aguardar_rede(page, espera_ms=2000)
+
+        # Passo D: Aguardar e preencher Escala (#0), Fase (#1) e Função (#2)
+        try:
+            page.wait_for_selector("select", timeout=15000)
+        except PlaywrightTimeoutError:
+            imprimir_diagnostico_filtros(page, "APÓS PREENCHER MÊS/ANO (SEM SELECTS)")
+            browser.close()
             raise RuntimeError(
-                "O login não foi concluído (a página voltou para a tela de senha). "
-                "Verifique o seletor do botão de login e as credenciais SITE_USUARIO/SITE_SENHA."
+                f"Nenhum filtro apareceu após preencher '{mes_alvo}'. "
+                "Se a escala do próximo mês ainda não estiver publicada, "
+                "teste mudando MES_ALVO = '2026-12' no topo do arquivo."
             )
 
-        # Clica em "Buscar Escala" (funciona para <button>, <a> ou <div>)
-        botao_buscar = page.get_by_text("Buscar Escala", exact=False)
-        if botao_buscar.count() > 0:
-            print("[OK] 'Buscar Escala' encontrado. Clicando...")
-            botao_buscar.first.click()
-            page.wait_for_timeout(3000)
-            try:
-                page.wait_for_load_state("networkidle", timeout=10000)
-            except PlaywrightTimeoutError:
-                pass
-        else:
-            print("[AVISO] Texto 'Buscar Escala' não encontrado antes de aguardar a tabela.")
+        selects = page.locator("select")
+        esperar_e_escolher_opcao(
+            page,
+            selects.nth(0),
+            termo_preferido=ESCALA_DESEJADA,
+            textos_alternativos=(nome_mes_pt, f"{mes_num:02d}"),
+            nome_campo="Selecione a escala",
+        )
+        aguardar_rede(page, espera_ms=2000)
 
-        # Aguarda a tabela aparecer (com diagnóstico detalhado se der timeout)
+        if selects.count() < 2:
+            try:
+                page.wait_for_function("() => document.querySelectorAll('select').length >= 2", timeout=10000)
+            except PlaywrightTimeoutError:
+                imprimir_diagnostico_filtros(page, "APÓS SELECIONAR ESCALA")
+                browser.close()
+                raise RuntimeError("O filtro 'Fase da escala' não apareceu.")
+
+        esperar_e_escolher_opcao(
+            page,
+            selects.nth(1),
+            termo_preferido=FASE_DESEJADA,
+            nome_campo="Fase da escala",
+        )
+        aguardar_rede(page, espera_ms=2000)
+
+        if selects.count() < 3:
+            try:
+                page.wait_for_function("() => document.querySelectorAll('select').length >= 3", timeout=10000)
+            except PlaywrightTimeoutError:
+                imprimir_diagnostico_filtros(page, "APÓS SELECIONAR FASE")
+                browser.close()
+                raise RuntimeError("O filtro 'Selecione a função' não apareceu.")
+
+        esperar_e_escolher_opcao(
+            page,
+            selects.nth(2),
+            termo_preferido=FUNCAO_DESEJADA,
+            nome_campo="Selecione a função",
+        )
+        aguardar_rede(page, espera_ms=1500)
+
+        # Passo E: Clicar em "Buscar Escala"
+        botao_buscar = page.get_by_role("button", name=re.compile(r"Buscar Escala", re.I))
+        if botao_buscar.count() == 0:
+            botao_buscar = page.get_by_text(re.compile(r"Buscar Escala", re.I))
+
+        if botao_buscar.count() > 0:
+            print("[OK] Clicando em 'Buscar Escala'...")
+            botao_buscar.first.click()
+            aguardar_rede(page, espera_ms=3000)
+        else:
+            imprimir_diagnostico_filtros(page, "SEM BOTÃO BUSCAR ESCALA")
+            browser.close()
+            raise RuntimeError("Botão 'Buscar Escala' não apareceu após preencher os filtros.")
+
+        # Passo F: Capturar a tabela
         try:
             page.wait_for_selector("table", timeout=20000)
         except PlaywrightTimeoutError:
-            imprimir_diagnostico_pagina(page, "APÓS TIMEOUT DA TABELA", url_login, url_escala)
-            resumo_tela = " | ".join(
-                linha.strip()
-                for linha in page.locator("body").inner_text().splitlines()
-                if linha.strip()
-            )[:600]
-            print(f"Resumo visível da página: {resumo_tela}")
-
-            selects = page.locator("select")
-            for i in range(selects.count()):
-                try:
-                    opcoes = selects.nth(i).locator("option").all_inner_texts()
-                    print(f"Select #{i}: {opcoes[:8]}")
-                except Exception:
-                    pass
+            imprimir_diagnostico_filtros(page, "APÓS CLICAR EM BUSCAR ESCALA (TIMEOUT TABELA)")
             browser.close()
             raise
 
         html_tabela = page.locator("table").first.evaluate("el => el.outerHTML")
         browser.close()
 
-    df = pd.read_html(io.StringIO(html_tabela))[0]
+    # Evita que siglas em tags vizinhas (ex.: <span>M1</span><span>P</span>) grudem como "M1P"
+    html_limpo = re.sub(r">\s*<", "> <", html_tabela)
+    df = pd.read_html(io.StringIO(html_limpo))[0]
     return df
 
 
