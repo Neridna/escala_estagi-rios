@@ -1,0 +1,33 @@
+name: Atualizar Instrutores Dia 25
+
+on:
+  schedule:
+    # Todo dia 25 às 09:00 UTC (06:00 horário de Brasília)
+    - cron: '0 9 25 * *'
+  workflow_dispatch: # Permite rodar manualmente para testar
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar bibliotecas
+        run: |
+          pip install playwright pandas lxml gspread
+          playwright install chromium
+
+      - name: Executar robô de atualização
+        env:
+          SITE_URL_LOGIN: ${{ secrets.SITE_URL_LOGIN }}
+          SITE_URL_ESCALA: ${{ secrets.SITE_URL_ESCALA }}
+          SITE_USUARIO: ${{ secrets.SITE_USUARIO }}
+          SITE_SENHA: ${{ secrets.SITE_SENHA }}
+          GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}
+        run: python atualizar_instrutores.py
