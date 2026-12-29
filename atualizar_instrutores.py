@@ -5,6 +5,22 @@ import pandas as pd
 import gspread
 from playwright.sync_api import sync_playwright
 
+variaveis = ("SITE_URL_LOGIN", "SITE_URL_ESCALA", "SITE_USUARIO", "SITE_SENHA", "GCP_CREDENTIALS")
+problemas = []
+for nome in variaveis:
+    valor = os.environ.get(nome, "").strip()
+    if not valor:
+        print(f"[ERRO] {nome}: VAZIA")
+        problemas.append(nome)
+    elif nome.startswith("SITE_URL_") and not valor.startswith(("http://", "https://")):
+        print(f"[ERRO] {nome}: falta http:// ou https://")
+        problemas.append(nome)
+    else:
+        print(f"[OK] {nome}: preenchida")
+
+if problemas:
+    raise ValueError(f"Corrija estas variáveis no GitHub Actions: {', '.join(problemas)}")
+
 # 1. Credenciais vindas dos Secrets do GitHub
 SITE_URL_LOGIN = os.environ["SITE_URL_LOGIN"]
 SITE_URL_ESCALA = os.environ["SITE_URL_ESCALA"]
