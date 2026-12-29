@@ -1,22 +1,39 @@
 import io
+import json
 import math
 import pandas as pd
 import streamlit as st
+import gspread
 from ortools.sat.python import cp_model
 
 st.set_page_config(page_title="Gerador de Escala de Estagiários", layout="wide")
 st.title("📅 Gerador de Escala de Estagiários")
-st.caption("Upload de planilha Excel (.xlsx) • Otimização automática com OR-Tools")
+st.caption("Conectado diretamente ao Google Drive / Sheets • Otimização com OR-Tools")
 
 # ==========================================
-# BARRA LATERAL: UPLOAD E REGRAS
+# CONEXÃO COM O GOOGLE SHEETS / DRIVE
+# ==========================================
+@st.cache_resource
+def conectar_google_sheets():
+    # 1º: Tenta usar os Secrets do Streamlit Cloud (quando estiver online)
+    if "gcp_service_account" in st.secrets:
+        creds_dict = dict(st.secrets["gcp_service_account"])
+        return gspread.service_account_from_dict(creds_dict)
+    # 2º: Fallback para rodar localmente com o arquivo credenciais.json na pasta
+    return gspread.service_account(filename="credenciais.json")
+
+# ==========================================
+# BARRA LATERAL: PLANILHA E REGRAS
 # ==========================================
 with st.sidebar:
-    st.header("1. Planilha de Entrada")
-    arquivo_excel = st.file_uploader(
-        "Envie a planilha (.xlsx) com as abas Estagiarios, Instrutores e Solicitacoes",
-        type=["xlsx"]
+    st.header("1. Planilha no Google Drive")
+    # Você pode usar o Nome exato da planilha OU a URL completa dela
+    identificador_planilha = st.text_input(
+        "Nome ou URL da Planilha",
+        value="https://docs.google.com/spreadsheets/d/1ea2-jrtT8wdlhynjolIV4XJvdcY9XuPVofKB5-UxTh0/edit"
     )
+    if st.button("🔄 Recarregar dados do Drive"):
+        st.cache_data.clear()
 
     st.divider()
     st.header("2. Regras da Escala")
@@ -29,7 +46,6 @@ with st.sidebar:
     max_diff_mt = st.number_input("Diferença máxima entre turnos M e T", value=5, min_value=0, max_value=20)
     tempo_limite = st.slider("Tempo máximo de cálculo (s)", min_value=5, max_value=60, value=15)
 
-    # Conversão automática de horas para quantidade de turnos
     min_turnos = math.ceil(carga_min / horas_turno)
     max_turnos = math.floor(carga_max / horas_turno)
     st.info(
@@ -44,18 +60,19 @@ def resolver_escala(
     estagiarios, df_inst, df_sol,
     min_t, max_t, max_seg, min_folga, max_folga, max_diff_mt, timeout_s
 ):
-    instrutores_m = {int(r["Dia"]): int(r["Qtd_M"]) for _, r in df_inst.iterrows() if pd.notna(r["Dia"])}
-    instrutores_t = {int(r["Dia"]): int(r["Qtd_T"]) for _, r in df_inst.iterrows() if pd.notna(r["Dia"])}
+    instrutores_m = {int(r["Dia"]): int(r["Qtd_M"]) for _, r in df_inst.iterrows() if str(r.get("Dia", "")).strip() != ""}
+    instrutores_t = {int(r["Dia"]): int(r["Qtd_T"]) for _, r in df_inst.iterrows() if str(r.get("Dia", "")).strip() != ""}
     num_dias = max(instrutores_m.keys())
 
     bloqueios = set()
     desejos_folga = set()
     for _, r in df_sol.iterrows():
-        if pd.isna(r["Nome"]) or pd.isna(r["Dia"]) or pd.isna(r["Tipo"]):
+        nome = str(r.get("Nome", "")).strip()
+        dia_str = str(r.get("Dia", "")).strip()
+        tipo = str(r.get("Tipo", "")).strip().upper()
+        if not nome or not dia_str or not tipo:
             continue
-        nome = str(r["Nome"]).strip()
-        dia = int(r["Dia"])
-        tipo = str(r["Tipo"]).strip().upper()
+        dia = int(dia_str)
         if nome in estagiarios and 1 <= dia <= num_dias:
             if tipo in ("FERIAS", "MISSAO"):
                 bloqueios.add((nome, dia))
@@ -161,77 +178,89 @@ def resolver_escala(
     return pd.DataFrame(linhas), solver.StatusName(status), num_dias, atendidas, len(desejos_folga)
 
 # ==========================================
-# LEITURA DA PLANILHA EXCEL E INTERFACE
+# LEITURA E INTERFACE PRINCIPAL
 # ==========================================
-if arquivo_excel is not None:
-    try:
-        xls = pd.ExcelFile(arquivo_excel)
-        abas_necessarias = {"Estagiarios", "Instrutores", "Solicitacoes"}
-        faltando = abas_necessarias - set(xls.sheet_names)
+try:
+    gc = conectar_google_sheets()
+    if identificador_planilha.strip().startswith("http"):
+        planilha = gc.open_by_url(identificador_planilha.strip())
+    else:
+        planilha = gc.open(identificador_planilha.strip())
 
-        if faltando:
-            st.error(f"A planilha precisa ter as abas: {', '.join(sorted(faltando))}.")
-        else:
-            df_est = pd.read_excel(xls, sheet_name="Estagiarios")
-            df_inst = pd.read_excel(xls, sheet_name="Instrutores")
-            df_sol = pd.read_excel(xls, sheet_name="Solicitacoes")
-            estagiarios = [str(n).strip() for n in df_est["Nome"].dropna().tolist() if str(n).strip()]
+    df_est = pd.DataFrame(planilha.worksheet("Estagiarios").get_all_records())
+    df_inst = pd.DataFrame(planilha.worksheet("Instrutores").get_all_records())
+    df_sol = pd.DataFrame(planilha.worksheet("Solicitacoes").get_all_records())
+    estagiarios = [str(n).strip() for n in df_est["Nome"].tolist() if str(n).strip()]
 
-            st.success(f"Planilha carregada com sucesso! ({len(estagiarios)} estagiários encontrados)")
+    st.success(f"Conectado diretamente ao Drive: **{planilha.title}** ({len(estagiarios)} estagiários)")
 
-            tab1, tab2, tab3, tab4 = st.tabs(["Estagiários", "Instrutores", "Solicitações", "Gerar Escala"])
-            with tab1:
-                st.dataframe(df_est, use_container_width=True, hide_index=True)
-            with tab2:
-                st.dataframe(df_inst, use_container_width=True, hide_index=True)
-            with tab3:
-                st.dataframe(df_sol, use_container_width=True, hide_index=True)
+    tab1, tab2, tab3, tab4 = st.tabs(["Estagiários", "Instrutores", "Solicitações", "Gerar Escala"])
+    with tab1:
+        st.dataframe(df_est, use_container_width=True, hide_index=True)
+    with tab2:
+        st.dataframe(df_inst, use_container_width=True, hide_index=True)
+    with tab3:
+        st.dataframe(df_sol, use_container_width=True, hide_index=True)
 
-            with tab4:
-                if st.button("🚀 Gerar Escala Automaticamente", type="primary"):
-                    with st.spinner("Calculando melhor combinação de turnos..."):
-                        df_res, status_nome, num_dias, atendidas, total_ped = resolver_escala(
-                            estagiarios, df_inst, df_sol,
-                            min_turnos, max_turnos,
-                            max_dias_seguidos, min_folgas_apos_max, max_folgas_seguidas,
-                            max_diff_mt, tempo_limite
-                        )
-                    if df_res is None:
-                        st.error(
-                            f"Nenhuma solução encontrada ({status_nome}). "
-                            "Tente flexibilizar a carga horária, a diferença M/T ou o número de instrutores."
-                        )
-                    else:
-                        st.session_state["df_escala"] = df_res
-                        st.session_state["status_escala"] = status_nome
-                        st.session_state["atendidas"] = (atendidas, total_ped)
+    with tab4:
+        if st.button("🚀 Gerar Escala Automaticamente", type="primary"):
+            with st.spinner("Calculando melhor combinação de turnos..."):
+                df_res, status_nome, num_dias, atendidas, total_ped = resolver_escala(
+                    estagiarios, df_inst, df_sol,
+                    min_turnos, max_turnos,
+                    max_dias_seguidos, min_folgas_apos_max, max_folgas_seguidas,
+                    max_diff_mt, tempo_limite
+                )
+            if df_res is None:
+                st.error(
+                    f"Nenhuma solução encontrada ({status_nome}). "
+                    "Tente flexibilizar a carga horária, a diferença M/T ou o número de instrutores."
+                )
+            else:
+                st.session_state["df_escala"] = df_res
+                st.session_state["status_escala"] = status_nome
+                st.session_state["atendidas"] = (atendidas, total_ped)
 
-                if "df_escala" in st.session_state:
-                    df_res = st.session_state["df_escala"]
-                    atend, tot_p = st.session_state["atendidas"]
+        if "df_escala" in st.session_state:
+            df_res = st.session_state["df_escala"]
+            atend, tot_p = st.session_state["atendidas"]
 
-                    c1, c2, c3 = st.columns(3)
-                    c1.metric("Status", st.session_state["status_escala"])
-                    c2.metric("Estagiários escalados", len(df_res))
-                    c3.metric("Folgas solicitadas atendidas", f"{atend} / {tot_p}")
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Status", st.session_state["status_escala"])
+            c2.metric("Estagiários escalados", len(df_res))
+            c3.metric("Folgas solicitadas atendidas", f"{atend} / {tot_p}")
 
-                    st.dataframe(df_res, use_container_width=True, hide_index=True)
+            st.dataframe(df_res, use_container_width=True, hide_index=True)
 
-                    # Exportação em Excel mantendo todas as abas + Escala_Gerada atualizada
-                    buffer = io.BytesIO()
-                    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                        df_est.to_excel(writer, sheet_name="Estagiarios", index=False)
-                        df_inst.to_excel(writer, sheet_name="Instrutores", index=False)
-                        df_sol.to_excel(writer, sheet_name="Solicitacoes", index=False)
-                        df_res.to_excel(writer, sheet_name="Escala_Gerada", index=False)
+            col_a, col_b = st.columns(2)
+            with col_a:
+                if st.button("💾 Salvar direto na aba Escala_Gerada (Drive)"):
+                    aba_out = planilha.worksheet("Escala_Gerada")
+                    aba_out.clear()
+                    cabecalho = [df_res.columns.tolist()]
+                    dados = df_res.values.tolist()
+                    aba_out.update("A1", cabecalho + dados, value_input_option="USER_ENTERED")
+                    st.success("Escala salva diretamente na planilha do Google Drive!")
 
-                    st.download_button(
-                        label="📥 Baixar Planilha Completa com Escala (.xlsx)",
-                        data=buffer.getvalue(),
-                        file_name="escala_de_estagiarios_pronta.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    )
-    except Exception as e:
-        st.error(f"Erro ao ler a planilha: {e}")
-else:
-    st.info("👈 Envie o arquivo **.xlsx** da sua planilha na barra lateral para começar.")
+            with col_b:
+                buffer = io.BytesIO()
+                with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+                    df_est.to_excel(writer, sheet_name="Estagiarios", index=False)
+                    df_inst.to_excel(writer, sheet_name="Instrutores", index=False)
+                    df_sol.to_excel(writer, sheet_name="Solicitacoes", index=False)
+                    df_res.to_excel(writer, sheet_name="Escala_Gerada", index=False)
+
+                st.download_button(
+                    label="📥 Baixar cópia em Excel (.xlsx)",
+                    data=buffer.getvalue(),
+                    file_name="escala_de_estagiarios_pronta.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+
+except Exception as e:
+    st.error(f"Erro ao conectar com o Google Drive: {e}")
+    st.info(
+        "Verifique se:\n"
+        "1. O arquivo `credenciais.json` (local) ou os **Secrets** no Streamlit Cloud estão configurados.\n"
+        "2. A planilha foi compartilhada como **Editor** com o e-mail da Service Account (`client_email`)."
+    )
