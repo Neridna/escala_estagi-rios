@@ -171,6 +171,21 @@ def esperar_e_escolher_opcao(
     select_locator.select_option(value=alvo["value"])
 
 
+def navegar_com_tentativas(page, url, descricao, tentativas=3, timeout_ms=60000):
+    ultimo_erro = None
+    for tentativa in range(1, tentativas + 1):
+        try:
+            print(f"Abrindo {descricao} (tentativa {tentativa}/{tentativas})...")
+            page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            return
+        except PlaywrightTimeoutError as e:
+            ultimo_erro = e
+            print(f"[AVISO] Timeout ao abrir {descricao} na tentativa {tentativa}/{tentativas}.")
+            if tentativa < tentativas:
+                time.sleep(5 * tentativa)
+    raise ultimo_erro
+
+
 def extrair_tabela_do_site(url_login, url_escala, usuario, senha):
     mes_alvo = calcular_mes_alvo()
     ano_num, mes_num = map(int, mes_alvo.split("-"))
@@ -182,8 +197,8 @@ def extrair_tabela_do_site(url_login, url_escala, usuario, senha):
         page = browser.new_page(viewport={"width": 1600, "height": 900})
 
         # Passo A: Fazer login
-        page.goto(url_login, wait_until="domcontentloaded")
-        page.wait_for_selector("#saram", timeout=15000)
+        navegar_com_tentativas(page, url_login, "tela de login")
+        page.wait_for_selector("#saram", timeout=30000)
         page.fill("#saram", usuario)
         page.fill("#password", senha)
 
@@ -198,9 +213,9 @@ def extrair_tabela_do_site(url_login, url_escala, usuario, senha):
 
         aguardar_rede(page, espera_ms=3000)
 
-        # Passo B: Ir para a página da escala
+      # Passo B: Ir para a página da escala
         if page.url.rstrip("/") != url_escala.rstrip("/"):
-            page.goto(url_escala, wait_until="domcontentloaded")
+            navegar_com_tentativas(page, url_escala, "página da escala")
             aguardar_rede(page, espera_ms=2000)
 
         if page.locator("#password").count() > 0 and page.locator("#password").first.is_visible():
